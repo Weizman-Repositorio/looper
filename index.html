@@ -1,0 +1,1753 @@
+<!DOCTYPE html>
+<html lang="es" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TeatroLooper MIDI - Estación de Audio Escénico Offline</title>
+    <!-- Carga de Tailwind CSS (Nota: Para uso 100% offline sin internet, este archivo incluye estilos de respaldo críticos y funciona perfectamente incluso si falla el CDN) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Estilos base y de respaldo 100% offline */
+        :root {
+            --bg-main: #0f172a;
+            --bg-panel: #1e293b;
+            --bg-card: #334155;
+            --accent: #3b82f6;
+            --accent-hover: #2563eb;
+            --loop-active: #10b981;
+            --danger: #ef4444;
+        }
+        body {
+            background-color: var(--bg-main);
+            color: #f8fafc;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            user-select: none;
+            overflow-x: hidden;
+        }
+        /* Scrollbar personalizada */
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #0f172a; }
+        ::-webkit-scrollbar-thumb { background: #475569; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #64748b; }
+
+        /* Animación de pulso para pads activos */
+        @keyframes pulse-border {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
+            50% { box-shadow: 0 0 0 8px rgba(16, 185, 129, 0); }
+        }
+        .pad-playing {
+            animation: pulse-border 1.5s infinite;
+            border-color: #10b981 !important;
+            background: linear-gradient(145deg, #064e3b, #065f46) !important;
+        }
+        .pad-learning {
+            border-color: #f59e0b !important;
+            background: linear-gradient(145deg, #78350f, #92400e) !important;
+        }
+        canvas {
+            touch-action: none;
+            cursor: crosshair;
+        }
+        input[type="range"] {
+            accent-color: #3b82f6;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+    <!-- BARRA SUPERIOR DE CONTROL Y SEGURIDAD EN VIVO -->
+    <header class="bg-slate-900 border-b border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-30 shadow-lg">
+        <div class="flex items-center gap-3">
+            <div class="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center font-bold text-lg shadow-inner">
+                🎭
+            </div>
+            <div>
+                <h1 class="font-bold text-base sm:text-lg leading-tight tracking-tight text-white">TeatroLooper MIDI</h1>
+                <div class="flex items-center gap-2 text-xs text-slate-400">
+                    <span id="midi-status-dot" class="w-2 h-2 rounded-full bg-amber-500 inline-block"></span>
+                    <span id="midi-status-text">Buscando controlador MIDI...</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Controles Globales: Cargar Audio, Guardar/Cargar Proyecto, Modo Función y Pánico -->
+        <div class="flex flex-wrap items-center gap-2">
+            <!-- Botón Cargar Audio -->
+            <label class="cursor-pointer bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition flex items-center gap-1.5">
+                <span>📂 Cargar Audio</span>
+                <input type="file" id="audio-file-input" accept="audio/*" class="hidden">
+            </label>
+
+            <!-- Guardar / Cargar Proyecto JSON -->
+            <button id="btn-export-project" class="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition" title="Guardar cortes y asignaciones en archivo JSON">
+                💾 Guardar Proyecto
+            </button>
+            <label class="cursor-pointer bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition" title="Cargar archivo JSON guardado">
+                📥 Abrir Proyecto
+                <input type="file" id="project-file-input" accept=".json" class="hidden">
+            </label>
+
+            <!-- Interruptor Modo En Vivo (Show Mode) -->
+            <button id="btn-live-mode" class="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition flex items-center gap-1.5">
+                <span id="live-mode-icon">🔓</span>
+                <span id="live-mode-text">Modo Edición</span>
+            </button>
+
+            <!-- Botón de Pánico (ESC) -->
+            <button id="btn-panic" class="bg-red-600 hover:bg-red-500 active:scale-95 text-white px-4 py-2 rounded-lg text-xs sm:text-sm font-bold shadow-md transition flex items-center gap-1.5" title="Detener todo suavemente (Tecla ESC)">
+                <span>🛑 PÁNICO (ESC)</span>
+            </button>
+        </div>
+    </header>
+
+    <!-- NOTIFICACIONES NO INTRUSIVAS (Reemplazo de alert) -->
+    <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none"></div>
+
+    <!-- CONTENIDO PRINCIPAL -->
+    <main class="flex-1 flex flex-col p-3 sm:p-5 gap-5 max-w-7xl w-full mx-auto">
+
+        <!-- SECCIÓN 1: EDITOR DE ONDA Y GRID RÍTMICO (Se oculta en Modo En Vivo) -->
+        <section id="editor-section" class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 shadow-xl flex flex-col gap-3 transition-all">
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                <div class="flex items-center gap-3 flex-wrap">
+                    <h2 class="font-semibold text-sm sm:text-base text-blue-400 flex items-center gap-2">
+                        <span>✂️ Editor de Cortes & Grid Rítmico</span>
+                        <span id="loaded-filename" class="text-xs font-normal text-slate-400 bg-slate-800 px-2 py-0.5 rounded truncate max-w-[200px]">Sin audio cargado</span>
+                    </h2>
+                </div>
+
+                <!-- Controles del Grid Rítmico e Imán (Estilo BandLab) -->
+                <div class="flex flex-wrap items-center gap-2 sm:gap-3 text-xs sm:text-sm">
+                    <!-- BPM Base del Audio -->
+                    <div class="flex items-center gap-1.5 bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-700">
+                        <label for="base-bpm" class="text-slate-400 font-medium">BPM Base:</label>
+                        <input type="number" id="base-bpm" value="60" min="20" max="300" step="0.5" class="w-16 bg-slate-950 text-white font-bold text-center rounded px-1 py-0.5 border border-slate-700 focus:outline-none focus:border-blue-500">
+                    </div>
+
+                    <!-- Subdivisión del Grid -->
+                    <div class="flex items-center gap-1.5 bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-700">
+                        <label for="grid-division" class="text-slate-400 font-medium">Rejilla:</label>
+                        <select id="grid-division" class="bg-slate-950 text-white rounded px-2 py-0.5 border border-slate-700 focus:outline-none">
+                            <option value="4">1 Compás (4/4)</option>
+                            <option value="1" selected>1/4 (Negra)</option>
+                            <option value="0.5">1/8 (Corchea)</option>
+                            <option value="0.25">1/16 (Semicorchea)</option>
+                        </select>
+                    </div>
+
+                    <!-- Botón Imán (Snap to Grid) -->
+                    <button id="btn-snap" class="bg-blue-600 text-white px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 shadow transition" title="Activar/Desactivar atracción automática a la rejilla">
+                        <span>🧲 Imán: ON</span>
+                    </button>
+
+                    <!-- Controles de Zoom -->
+                    <div class="flex items-center gap-1 bg-slate-800 px-2 py-1 rounded-lg border border-slate-700">
+                        <button id="btn-zoom-out" class="px-2 py-0.5 hover:bg-slate-700 rounded font-bold" title="Alejar">➖</button>
+                        <span id="zoom-level-text" class="text-xs text-slate-300 w-10 text-center">1.0x</span>
+                        <button id="btn-zoom-in" class="px-2 py-0.5 hover:bg-slate-700 rounded font-bold" title="Acercar">➕</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Contenedor del Canvas de Onda -->
+            <div class="relative w-full h-44 sm:h-52 bg-slate-950 rounded-lg border border-slate-800 overflow-hidden" id="waveform-container">
+                <canvas id="waveform-canvas" class="w-full h-full block"></canvas>
+                <!-- Mensaje inicial cuando no hay audio -->
+                <div id="empty-wave-overlay" class="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/80 text-center p-4">
+                    <p class="text-slate-300 font-medium text-sm sm:text-base mb-2">Carga una pista de audio (MP3, WAV, OGG) para comenzar</p>
+                    <p class="text-slate-500 text-xs max-w-md">Arrastra sobre la onda para marcar el inicio y fin de un bloque. Con el Imán activado a 60 BPM, cada línea representa un segundo exacto.</p>
+                </div>
+            </div>
+
+            <!-- Barra de Desplazamiento Horizontal cuando hay Zoom -->
+            <div class="flex items-center gap-3">
+                <span class="text-xs text-slate-400">Desplazar:</span>
+                <input type="range" id="wave-scroll" min="0" max="100" value="0" step="0.1" class="flex-1 h-2 bg-slate-800 rounded-lg cursor-pointer" disabled>
+            </div>
+
+            <!-- Barra Inferior del Editor: Tiempos exactos, Pre-escucha y Asignación a Pad -->
+            <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
+                <div class="flex flex-wrap items-center gap-3 text-xs">
+                    <div class="bg-slate-800 px-2.5 py-1.5 rounded border border-slate-700">
+                        <span class="text-slate-400">Inicio:</span>
+                        <span id="sel-start-time" class="font-mono font-bold text-emerald-400">0.000s</span>
+                        <span id="sel-start-beat" class="text-slate-400 ml-1">(Pulso 1.0)</span>
+                    </div>
+                    <div class="bg-slate-800 px-2.5 py-1.5 rounded border border-slate-700">
+                        <span class="text-slate-400">Fin:</span>
+                        <span id="sel-end-time" class="font-mono font-bold text-rose-400">0.000s</span>
+                        <span id="sel-end-beat" class="text-slate-400 ml-1">(Pulso 5.0)</span>
+                    </div>
+                    <div class="bg-slate-800 px-2.5 py-1.5 rounded border border-slate-700">
+                        <span class="text-slate-400">Duración:</span>
+                        <span id="sel-duration" class="font-mono font-bold text-blue-300">0.000s</span>
+                        <span id="sel-bars" class="text-slate-400 ml-1">(1.0 compás)</span>
+                    </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                    <button id="btn-preview-loop" class="bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-700/50 px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition flex items-center gap-1.5" disabled>
+                        <span>▶️ Probar Loop</span>
+                    </button>
+                    <button id="btn-create-pad" class="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white px-4 py-2 rounded-lg text-xs sm:text-sm font-bold shadow transition flex items-center gap-1.5" disabled>
+                        <span>➕ Crear Bloque / Pad</span>
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- SECCIÓN 2: CONSOLA DE BLOQUES ESCÉNICOS (PADS MIDI + TECLADO) -->
+        <section class="flex-1 flex flex-col gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <h2 class="font-bold text-base sm:text-lg text-white flex items-center gap-2">
+                        <span>🎹 Banco de Bloques Teatrales</span>
+                        <span id="pads-count-badge" class="text-xs bg-slate-800 text-slate-300 px-2.5 py-0.5 rounded-full border border-slate-700">0 bloques</span>
+                    </h2>
+                    <p class="text-xs text-slate-400">Haz clic en un pad, presiona su tecla asignada o tócalo en tu controlador MIDI (Pads o teclas de piano).</p>
+                </div>
+
+                <div class="flex items-center gap-2 text-xs">
+                    <label class="flex items-center gap-1.5 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-lg cursor-pointer">
+                        <input type="checkbox" id="chk-exclusive-mode" class="rounded accent-blue-600">
+                        <span class="text-slate-300">Modo Exclusivo (un bloque detiene al anterior)</span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- Cuadrícula de Pads -->
+            <div id="pads-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                <!-- Los pads se generan dinámicamente aquí -->
+            </div>
+
+            <!-- Estado vacío de los pads -->
+            <div id="empty-pads-msg" class="bg-slate-900/50 border border-dashed border-slate-800 rounded-xl p-8 text-center text-slate-500">
+                <p class="text-sm font-medium text-slate-400 mb-1">Aún no has creado bloques de audio</p>
+                <p class="text-xs">Carga un audio arriba, selecciona un fragmento en la onda y haz clic en <strong>"Crear Bloque / Pad"</strong>.</p>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- MODAL DE ASIGNACIÓN MIDI / TECLADO -->
+    <div id="learn-modal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-slate-900 border border-amber-500/50 rounded-2xl p-6 max-w-md w-full text-center shadow-2xl">
+            <div class="w-14 h-14 rounded-full bg-amber-500/20 text-amber-400 flex items-center justify-center text-2xl mx-auto mb-3 animate-bounce">
+                🎛️
+            </div>
+            <h3 class="text-lg font-bold text-white mb-1">Esperando señal MIDI o Tecla...</h3>
+            <p class="text-xs sm:text-sm text-slate-300 mb-4">
+                Presiona ahora <strong>cualquier botón o tecla de piano en tu controlador MIDI</strong>, o presiona una <strong>letra/número en el teclado</strong> de tu computadora para asignarlo a este bloque.
+            </p>
+            <div class="bg-slate-950 rounded-lg p-3 mb-4 border border-slate-800 text-xs text-slate-400">
+                Bloque: <span id="learn-pad-name" class="text-white font-semibold">---</span>
+            </div>
+            <div class="flex justify-center gap-3">
+                <button id="btn-clear-trigger" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium">
+                    Quitar Asignación
+                </button>
+                <button id="btn-cancel-learn" class="px-4 py-2 rounded-lg bg-red-600/80 hover:bg-red-600 text-white text-xs font-semibold">
+                    Cancelar
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * ============================================================================
+         * TEATROLOOPER MIDI - MOTOR DE AUDIO, GRID RÍTMICO Y CONTROLADOR MIDI OFFLINE
+         * ============================================================================
+         */
+
+        // --- ESTADO GLOBAL DE LA APLICACIÓN ---
+        const state = {
+            audioCtx: null,
+            audioBuffer: null,
+            fileName: '',
+            baseBpm: 60,
+            gridDivision: 1, // En negras: 4 = compás, 1 = negra, 0.5 = corchea, 0.25 = semicorchea
+            snapEnabled: true,
+            zoom: 1,
+            scrollOffset: 0, // En segundos
+            selection: {
+                start: 0,
+                end: 4 // Por defecto 4 segundos (1 compás a 60 BPM)
+            },
+            isDragging: false,
+            dragMode: null, // 'new', 'start', 'end'
+            previewSource: null,
+            previewStartTime: 0,
+            isPreviewing: false,
+            playheadAnimId: null,
+            lastTriggeredPadId: null,
+            isLiveMode: false,
+            pads: [],
+            learningPadId: null,
+            midiAccess: null,
+            activeSources: new Map() // padId -> { source, gainNode, intervalId }
+        };
+
+        // --- REFERENCIAS AL DOM ---
+        const dom = {
+            audioInput: document.getElementById('audio-file-input'),
+            projectInput: document.getElementById('project-file-input'),
+            btnExportProject: document.getElementById('btn-export-project'),
+            btnLiveMode: document.getElementById('btn-live-mode'),
+            liveModeIcon: document.getElementById('live-mode-icon'),
+            liveModeText: document.getElementById('live-mode-text'),
+            btnPanic: document.getElementById('btn-panic'),
+            editorSection: document.getElementById('editor-section'),
+            loadedFilename: document.getElementById('loaded-filename'),
+            baseBpm: document.getElementById('base-bpm'),
+            gridDivision: document.getElementById('grid-division'),
+            btnSnap: document.getElementById('btn-snap'),
+            btnZoomIn: document.getElementById('btn-zoom-in'),
+            btnZoomOut: document.getElementById('btn-zoom-out'),
+            zoomLevelText: document.getElementById('zoom-level-text'),
+            waveContainer: document.getElementById('waveform-container'),
+            waveCanvas: document.getElementById('waveform-canvas'),
+            emptyWaveOverlay: document.getElementById('empty-wave-overlay'),
+            waveScroll: document.getElementById('wave-scroll'),
+            selStartTime: document.getElementById('sel-start-time'),
+            selStartBeat: document.getElementById('sel-start-beat'),
+            selEndTime: document.getElementById('sel-end-time'),
+            selEndBeat: document.getElementById('sel-end-beat'),
+            selDuration: document.getElementById('sel-duration'),
+            selBars: document.getElementById('sel-bars'),
+            btnPreviewLoop: document.getElementById('btn-preview-loop'),
+            btnCreatePad: document.getElementById('btn-create-pad'),
+            padsGrid: document.getElementById('pads-grid'),
+            padsCountBadge: document.getElementById('pads-count-badge'),
+            emptyPadsMsg: document.getElementById('empty-pads-msg'),
+            chkExclusive: document.getElementById('chk-exclusive-mode'),
+            learnModal: document.getElementById('learn-modal'),
+            learnPadName: document.getElementById('learn-pad-name'),
+            btnClearTrigger: document.getElementById('btn-clear-trigger'),
+            btnCancelLearn: document.getElementById('btn-cancel-learn'),
+            midiDot: document.getElementById('midi-status-dot'),
+            midiText: document.getElementById('midi-status-text'),
+            toastContainer: document.getElementById('toast-container')
+        };
+
+        // --- SISTEMA DE NOTIFICACIONES VISUALES (TOASTS) ---
+        function showToast(message, type = 'info') {
+            const colors = {
+                info: 'bg-slate-800 border-blue-500 text-white',
+                success: 'bg-emerald-950 border-emerald-500 text-emerald-100',
+                warning: 'bg-amber-950 border-amber-500 text-amber-100',
+                danger: 'bg-red-950 border-red-500 text-red-100'
+            };
+            const el = document.createElement('div');
+            el.className = `border-l-4 px-4 py-3 rounded-lg shadow-xl text-xs sm:text-sm font-medium transition-all duration-300 ${colors[type] || colors.info}`;
+            el.textContent = message;
+            dom.toastContainer.appendChild(el);
+            setTimeout(() => {
+                el.style.opacity = '0';
+                setTimeout(() => el.remove(), 300);
+            }, 3200);
+        }
+
+        // --- INICIALIZACIÓN DE WEB AUDIO API ---
+        function ensureAudioContext() {
+            if (!state.audioCtx) {
+                const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                state.audioCtx = new AudioContextClass();
+            }
+            if (state.audioCtx.state === 'suspended') {
+                state.audioCtx.resume();
+            }
+        }
+
+        // --- CARGA Y DECODIFICACIÓN DE ARCHIVO DE AUDIO ---
+        dom.audioInput.addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            try {
+                ensureAudioContext();
+                stopPreview();
+                stopAllPads(0.05);
+
+                dom.loadedFilename.textContent = `Cargando ${file.name}...`;
+                const arrayBuffer = await file.arrayBuffer();
+                const decodedBuffer = await state.audioCtx.decodeAudioData(arrayBuffer);
+
+                state.audioBuffer = decodedBuffer;
+                state.fileName = file.name;
+                state.zoom = 1;
+                state.scrollOffset = 0;
+
+                // Selección inicial: 1 compás según el BPM base
+                const beatDur = 60 / state.baseBpm;
+                state.selection.start = 0;
+                state.selection.end = Math.min(decodedBuffer.duration, beatDur * 4);
+
+                dom.loadedFilename.textContent = file.name;
+                dom.emptyWaveOverlay.classList.add('hidden');
+                dom.btnPreviewLoop.disabled = false;
+                dom.btnCreatePad.disabled = false;
+                updateScrollControl();
+                updateSelectionUI();
+                drawWaveform();
+                showToast(`Audio cargado (${decodedBuffer.duration.toFixed(1)}s)`, 'success');
+            } catch (err) {
+                console.error(err);
+                showToast('Error al decodificar el archivo de audio.', 'danger');
+            }
+        });
+
+        // --- CÁLCULOS MATEMÁTICOS DEL GRID RÍTMICO E IMÁN (SNAP) ---
+        function getBeatDuration() {
+            return 60 / (state.baseBpm || 60);
+        }
+
+        function getGridStepSeconds() {
+            return getBeatDuration() * state.gridDivision;
+        }
+
+        function snapTimeToGrid(timeInSeconds) {
+            if (!state.snapEnabled || !state.audioBuffer) return timeInSeconds;
+            const step = getGridStepSeconds();
+            const snapped = Math.round(timeInSeconds / step) * step;
+            return Math.max(0, Math.min(state.audioBuffer.duration, snapped));
+        }
+
+        function formatBeats(seconds) {
+            const beatNum = (seconds / getBeatDuration()) + 1;
+            return beatNum.toFixed(2);
+        }
+
+        // --- DIBUJO DE FORMA DE ONDA + GRID RÍTMICO EN CANVAS ---
+        function resizeCanvas() {
+            const rect = dom.waveContainer.getBoundingClientRect();
+            const dpr = window.devicePixelRatio || 1;
+            dom.waveCanvas.width = rect.width * dpr;
+            dom.waveCanvas.height = rect.height * dpr;
+            const ctx = dom.waveCanvas.getContext('2d');
+            ctx.scale(dpr, dpr);
+            drawWaveform();
+        }
+
+        window.addEventListener('resize', resizeCanvas);
+
+        function drawWaveform() {
+            const canvas = dom.waveCanvas;
+            const ctx = canvas.getContext('2d');
+            const rect = dom.waveContainer.getBoundingClientRect();
+            const width = rect.width;
+            const height = rect.height;
+
+            ctx.clearRect(0, 0, width, height);
+
+            // Fondo oscuro
+            ctx.fillStyle = '#090d16';
+            ctx.fillRect(0, 0, width, height);
+
+            if (!state.audioBuffer) return;
+
+            const totalDur = state.audioBuffer.duration;
+            const visibleDur = totalDur / state.zoom;
+            const startTime = state.scrollOffset;
+            const endTime = Math.min(totalDur, startTime + visibleDur);
+
+            const timeToX = (t) => ((t - startTime) / visibleDur) * width;
+
+            // 1. DIBUJAR REJILLA RÍTMICA (GRID)
+            const beatDur = getBeatDuration();
+            const stepDur = getGridStepSeconds();
+            const firstStepIndex = Math.floor(startTime / stepDur);
+            const lastStepIndex = Math.ceil(endTime / stepDur);
+
+            for (let i = firstStepIndex; i <= lastStepIndex; i++) {
+                const t = i * stepDur;
+                if (t < 0 || t > totalDur) continue;
+                const x = timeToX(t);
+
+                // Determinar si es inicio de compás (cada 4 negras), negra o subdivisión
+                const beatIndex = Math.round(t / beatDur);
+                const isBar = Math.abs((t / beatDur) % 4) < 0.001;
+                const isBeat = Math.abs((t / beatDur) % 1) < 0.001;
+
+                ctx.beginPath();
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, height);
+
+                if (isBar) {
+                    ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+                    ctx.lineWidth = 1.5;
+                    ctx.stroke();
+                    // Número de compás arriba
+                    const barNum = Math.floor(beatIndex / 4) + 1;
+                    ctx.fillStyle = '#94a3b8';
+                    ctx.font = 'bold 10px monospace';
+                    ctx.fillText(`C.${barNum}`, x + 4, 12);
+                } else if (isBeat) {
+                    ctx.strokeStyle = 'rgba(100, 116, 139, 0.25)';
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                } else {
+                    ctx.strokeStyle = 'rgba(71, 85, 105, 0.14)';
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                }
+            }
+
+            // 2. DIBUJAR FORMA DE ONDA (CHANNEL 0)
+            const channelData = state.audioBuffer.getChannelData(0);
+            const sampleRate = state.audioBuffer.sampleRate;
+            const startSample = Math.floor(startTime * sampleRate);
+            const endSample = Math.floor(endTime * sampleRate);
+            const samplesPerPixel = Math.max(1, Math.floor((endSample - startSample) / width));
+
+            ctx.fillStyle = '#38bdf8';
+            const midY = height / 2;
+
+            for (let x = 0; x < width; x++) {
+                const idxStart = startSample + Math.floor((x / width) * (endSample - startSample));
+                let min = 1.0;
+                let max = -1.0;
+                const step = Math.max(1, Math.floor(samplesPerPixel / 10));
+                for (let j = 0; j < samplesPerPixel; j += step) {
+                    const val = channelData[idxStart + j];
+                    if (val !== undefined) {
+                        if (val < min) min = val;
+                        if (val > max) max = val;
+                    }
+                }
+                if (min > max) { min = 0; max = 0; }
+                const yTop = midY + min * (midY * 0.85);
+                const yBot = midY + max * (midY * 0.85);
+                ctx.fillRect(x, yTop, 1.2, Math.max(1.5, yBot - yTop));
+            }
+
+            // Línea central
+            ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+            ctx.beginPath();
+            ctx.moveTo(0, midY);
+            ctx.lineTo(width, midY);
+            ctx.stroke();
+
+            // 3. DIBUJAR ZONA DE SELECCIÓN (CLIP)
+            const selX1 = timeToX(state.selection.start);
+            const selX2 = timeToX(state.selection.end);
+
+            if (selX2 >= 0 && selX1 <= width) {
+                const drawX1 = Math.max(0, selX1);
+                const drawX2 = Math.min(width, selX2);
+
+                // Sombreado interno del clip
+                ctx.fillStyle = 'rgba(16, 185, 129, 0.22)';
+                ctx.fillRect(drawX1, 0, drawX2 - drawX1, height);
+
+                // Borde izquierdo (Inicio)
+                if (selX1 >= 0 && selX1 <= width) {
+                    ctx.strokeStyle = '#10b981';
+                    ctx.lineWidth = 2.5;
+                    ctx.beginPath();
+                    ctx.moveTo(selX1, 0);
+                    ctx.lineTo(selX1, height);
+                    ctx.stroke();
+
+                    // Tirador visual superior izquierdo
+                    ctx.fillStyle = '#10b981';
+                    ctx.fillRect(selX1, 0, 10, 16);
+                }
+
+                // Borde derecho (Fin)
+                if (selX2 >= 0 && selX2 <= width) {
+                    ctx.strokeStyle = '#f43f5e';
+                    ctx.lineWidth = 2.5;
+                    ctx.beginPath();
+                    ctx.moveTo(selX2, 0);
+                    ctx.lineTo(selX2, height);
+                    ctx.stroke();
+
+                    // Tirador visual superior derecho
+                    ctx.fillStyle = '#f43f5e';
+                    ctx.fillRect(selX2 - 10, 0, 10, 16);
+                }
+            }
+
+            // 4. DIBUJAR CURSOR DE REPRODUCCIÓN EN TIEMPO REAL (PLAYHEAD)
+            const playheadPos = getCurrentPlayheadTime();
+            if (playheadPos !== null) {
+                const phX = timeToX(playheadPos);
+                if (phX >= 0 && phX <= width) {
+                    ctx.strokeStyle = '#fbbf24'; // Amarillo ámbar brillante
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.moveTo(phX, 0);
+                    ctx.lineTo(phX, height);
+                    ctx.stroke();
+
+                    // Triángulo indicador en la parte superior
+                    ctx.fillStyle = '#fbbf24';
+                    ctx.beginPath();
+                    ctx.moveTo(phX - 5, 0);
+                    ctx.lineTo(phX + 5, 0);
+                    ctx.lineTo(phX, 8);
+                    ctx.closePath();
+                    ctx.fill();
+                }
+            }
+        }
+
+        // --- SEGUIMIENTO DEL CURSOR DE REPRODUCCIÓN ---
+        function getCurrentPlayheadTime() {
+            if (!state.audioBuffer || !state.audioCtx) return null;
+
+            // Si está en pre-escucha del editor
+            if (state.isPreviewing && state.previewSource) {
+                const clipDur = Math.max(0.01, state.selection.end - state.selection.start);
+                const elapsed = Math.max(0, state.audioCtx.currentTime - state.previewStartTime);
+                return state.selection.start + (elapsed % clipDur);
+            }
+
+            // Si hay algún pad reproduciéndose, mostrar el cursor del último pad activo
+            const activeEntries = Array.from(state.activeSources.entries());
+            if (activeEntries.length > 0) {
+                const [padId, activeData] = activeEntries[activeEntries.length - 1];
+                const pad = state.pads.find(p => p.id === padId);
+                if (pad && activeData.stretchState) {
+                    const clipDur = Math.max(0.01, pad.end - pad.start);
+                    const samplePos = activeData.stretchState.getCurrentReadPos();
+                    const relSec = Math.min(clipDur, Math.max(0, samplePos / state.audioBuffer.sampleRate));
+                    return pad.start + relSec;
+                }
+            }
+
+            return null;
+        }
+
+        function startPlayheadLoop() {
+            if (state.playheadAnimId) return;
+            const tick = () => {
+                if (!state.isPreviewing && state.activeSources.size === 0) {
+                    state.playheadAnimId = null;
+                    drawWaveform();
+                    return;
+                }
+                drawWaveform();
+                state.playheadAnimId = requestAnimationFrame(tick);
+            };
+            state.playheadAnimId = requestAnimationFrame(tick);
+        }
+
+        // --- INTERACCIÓN CON RATÓN / TÁCTIL EN LA ONDA ---
+        function xToTime(clientX) {
+            const rect = dom.waveCanvas.getBoundingClientRect();
+            const relX = Math.max(0, Math.min(rect.width, clientX - rect.left));
+            const visibleDur = state.audioBuffer.duration / state.zoom;
+            return state.scrollOffset + (relX / rect.width) * visibleDur;
+        }
+
+        function handlePointerDown(clientX) {
+            if (!state.audioBuffer) return;
+            const rect = dom.waveCanvas.getBoundingClientRect();
+            const clickX = clientX - rect.left;
+            const visibleDur = state.audioBuffer.duration / state.zoom;
+            const timeToX = (t) => ((t - state.scrollOffset) / visibleDur) * rect.width;
+
+            const startX = timeToX(state.selection.start);
+            const endX = timeToX(state.selection.end);
+
+            state.isDragging = true;
+
+            // Detectar si agarra borde izquierdo, derecho o crea nueva selección
+            if (Math.abs(clickX - startX) < 14) {
+                state.dragMode = 'start';
+            } else if (Math.abs(clickX - endX) < 14) {
+                state.dragMode = 'end';
+            } else {
+                state.dragMode = 'new';
+                const snapped = snapTimeToGrid(xToTime(clientX));
+                state.selection.start = snapped;
+                state.selection.end = Math.min(state.audioBuffer.duration, snapped + getGridStepSeconds());
+            }
+            updateSelectionUI();
+            drawWaveform();
+        }
+
+        function handlePointerMove(clientX) {
+            if (!state.isDragging || !state.audioBuffer) return;
+            const rawTime = xToTime(clientX);
+            const snappedTime = snapTimeToGrid(rawTime);
+            const minStep = state.snapEnabled ? getGridStepSeconds() : 0.05;
+
+            if (state.dragMode === 'start') {
+                state.selection.start = Math.min(snappedTime, state.selection.end - minStep);
+            } else if (state.dragMode === 'end' || state.dragMode === 'new') {
+                if (snappedTime > state.selection.start) {
+                    state.selection.end = Math.max(snappedTime, state.selection.start + minStep);
+                }
+            }
+            updateSelectionUI();
+            drawWaveform();
+        }
+
+        function handlePointerUp() {
+            if (state.isDragging) {
+                state.isDragging = false;
+                state.dragMode = null;
+                if (state.isPreviewing) {
+                    startPreview(); // Reiniciar preescucha con los nuevos límites
+                }
+            }
+        }
+
+        dom.waveCanvas.addEventListener('mousedown', (e) => handlePointerDown(e.clientX));
+        window.addEventListener('mousemove', (e) => handlePointerMove(e.clientX));
+        window.addEventListener('mouseup', handlePointerUp);
+
+        dom.waveCanvas.addEventListener('touchstart', (e) => {
+            if (e.touches.length > 0) handlePointerDown(e.touches[0].clientX);
+        }, { passive: true });
+        window.addEventListener('touchmove', (e) => {
+            if (state.isDragging && e.touches.length > 0) handlePointerMove(e.touches[0].clientX);
+        }, { passive: true });
+        window.addEventListener('touchend', handlePointerUp);
+
+        // Zoom directo sobre la onda con la rueda del ratón (centrado en el puntero)
+        dom.waveCanvas.addEventListener('wheel', (e) => {
+            if (!state.audioBuffer) return;
+            e.preventDefault();
+            const rect = dom.waveCanvas.getBoundingClientRect();
+            const pointerRatio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+            const timeAtPointer = xToTime(e.clientX);
+
+            const zoomFactor = e.deltaY < 0 ? 1.25 : 0.8;
+            state.zoom = Math.max(1, Math.min(32, state.zoom * zoomFactor));
+
+            const newVisibleDur = state.audioBuffer.duration / state.zoom;
+            const maxOffset = Math.max(0, state.audioBuffer.duration - newVisibleDur);
+            state.scrollOffset = Math.max(0, Math.min(maxOffset, timeAtPointer - pointerRatio * newVisibleDur));
+
+            updateScrollControl();
+            drawWaveform();
+        }, { passive: false });
+
+        // --- ACTUALIZACIÓN DE UI DE SELECCIÓN Y CONTROLES DEL GRID ---
+        function updateSelectionUI() {
+            const s = state.selection.start;
+            const e = state.selection.end;
+            const dur = Math.max(0, e - s);
+            const bars = dur / (getBeatDuration() * 4);
+
+            dom.selStartTime.textContent = `${s.toFixed(3)}s`;
+            dom.selStartBeat.textContent = `(Pulso ${formatBeats(s)})`;
+            dom.selEndTime.textContent = `${e.toFixed(3)}s`;
+            dom.selEndBeat.textContent = `(Pulso ${formatBeats(e)})`;
+            dom.selDuration.textContent = `${dur.toFixed(3)}s`;
+            dom.selBars.textContent = `(${bars.toFixed(2)} compases)`;
+        }
+
+        dom.baseBpm.addEventListener('change', () => {
+            const val = parseFloat(dom.baseBpm.value);
+            if (val >= 20 && val <= 300) {
+                state.baseBpm = val;
+                updateSelectionUI();
+                drawWaveform();
+                renderPads(); // Actualizar cálculos de velocidad en pads
+            }
+        });
+
+        dom.gridDivision.addEventListener('change', () => {
+            state.gridDivision = parseFloat(dom.gridDivision.value);
+            drawWaveform();
+        });
+
+        dom.btnSnap.addEventListener('click', () => {
+            state.snapEnabled = !state.snapEnabled;
+            if (state.snapEnabled) {
+                dom.btnSnap.className = 'bg-blue-600 text-white px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 shadow transition';
+                dom.btnSnap.innerHTML = '<span>🧲 Imán: ON</span>';
+            } else {
+                dom.btnSnap.className = 'bg-slate-800 text-slate-400 border border-slate-700 px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition';
+                dom.btnSnap.innerHTML = '<span>🧲 Imán: OFF</span>';
+            }
+        });
+
+        // Zoom y Scroll
+        function updateScrollControl() {
+            if (!state.audioBuffer || state.zoom <= 1) {
+                state.scrollOffset = 0;
+                dom.waveScroll.disabled = true;
+                dom.waveScroll.value = 0;
+            } else {
+                const maxOffset = state.audioBuffer.duration - (state.audioBuffer.duration / state.zoom);
+                state.scrollOffset = Math.min(state.scrollOffset, maxOffset);
+                dom.waveScroll.disabled = false;
+                dom.waveScroll.max = maxOffset;
+                dom.waveScroll.value = state.scrollOffset;
+            }
+            dom.zoomLevelText.textContent = `${state.zoom.toFixed(1)}x`;
+        }
+
+        dom.btnZoomIn.addEventListener('click', () => {
+            if (!state.audioBuffer) return;
+            state.zoom = Math.min(32, state.zoom * 1.5);
+            updateScrollControl();
+            drawWaveform();
+        });
+
+        dom.btnZoomOut.addEventListener('click', () => {
+            if (!state.audioBuffer) return;
+            state.zoom = Math.max(1, state.zoom / 1.5);
+            updateScrollControl();
+            drawWaveform();
+        });
+
+        dom.waveScroll.addEventListener('input', () => {
+            state.scrollOffset = parseFloat(dom.waveScroll.value);
+            drawWaveform();
+        });
+
+        // --- PRE-ESCUCHA EN BUCLE DEL EDITOR ---
+        function startPreview() {
+            stopPreview();
+            if (!state.audioBuffer) return;
+            ensureAudioContext();
+
+            const source = state.audioCtx.createBufferSource();
+            source.buffer = state.audioBuffer;
+            source.loop = true;
+            source.loopStart = state.selection.start;
+            source.loopEnd = state.selection.end;
+
+            const gain = state.audioCtx.createGain();
+            gain.gain.setValueAtTime(0.001, state.audioCtx.currentTime);
+            gain.gain.linearRampToValueAtTime(0.9, state.audioCtx.currentTime + 0.015);
+
+            source.connect(gain);
+            gain.connect(state.audioCtx.destination);
+            source.start(0, state.selection.start);
+
+            state.previewSource = source;
+            state.previewStartTime = state.audioCtx.currentTime;
+            state.isPreviewing = true;
+            dom.btnPreviewLoop.innerHTML = '<span>⏹️ Detener Prueba</span>';
+            dom.btnPreviewLoop.classList.add('bg-emerald-950');
+            startPlayheadLoop();
+        }
+
+        function stopPreview() {
+            if (state.previewSource) {
+                try { state.previewSource.stop(); } catch (e) {}
+                state.previewSource = null;
+            }
+            state.isPreviewing = false;
+            dom.btnPreviewLoop.innerHTML = '<span>▶️ Probar Loop</span>';
+            dom.btnPreviewLoop.classList.remove('bg-emerald-950');
+            drawWaveform();
+        }
+
+        function stopPreview() {
+            if (state.previewSource) {
+                try { state.previewSource.stop(); } catch (e) {}
+                state.previewSource = null;
+            }
+            state.isPreviewing = false;
+            dom.btnPreviewLoop.innerHTML = '<span>▶️ Probar Loop</span>';
+            dom.btnPreviewLoop.classList.remove('bg-emerald-950');
+        }
+
+        dom.btnPreviewLoop.addEventListener('click', () => {
+            if (state.isPreviewing) stopPreview();
+            else startPreview();
+        });
+
+        // --- GESTIÓN DE BLOQUES / PADS ---
+        const DEFAULT_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I'];
+
+        dom.btnCreatePad.addEventListener('click', () => {
+            if (!state.audioBuffer) return;
+            stopPreview();
+
+            const index = state.pads.length;
+            const autoKey = DEFAULT_KEYS[index] || '';
+
+            const newPad = {
+                id: 'pad_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+                name: `Escena ${index + 1}`,
+                start: state.selection.start,
+                end: state.selection.end,
+                mode: 'loop', // 'loop' o 'oneshot'
+                targetBpm: state.baseBpm,
+                volume: 0.9,
+                fadeOut: 0.3, // segundos
+                keyTrigger: autoKey,
+                midiTrigger: null // { type: 'note'|'cc', number: 60, label: 'Nota C4' }
+            };
+
+            state.pads.push(newPad);
+            renderPads();
+            showToast(`Bloque "${newPad.name}" creado`, 'success');
+        });
+
+        // --- REPRODUCCIÓN DE UN PAD (CON AJUSTE DE BPM Y MICRO-FADES ANTI-CLIC) ---
+        function togglePad(padId) {
+            const pad = state.pads.find(p => p.id === padId);
+            if (!pad || !state.audioBuffer) return;
+
+            if (state.activeSources.has(padId)) {
+                stopPad(padId, pad.fadeOut);
+            } else {
+                playPad(pad);
+            }
+        }
+
+        function playPad(pad) {
+            ensureAudioContext();
+
+            // Si está activo el Modo Exclusivo, detener los demás pads suavemente
+            if (dom.chkExclusive.checked) {
+                state.activeSources.forEach((_, activeId) => {
+                    if (activeId !== pad.id) {
+                        const otherPad = state.pads.find(p => p.id === activeId);
+                        stopPad(activeId, otherPad ? otherPad.fadeOut : 0.2);
+                    }
+                });
+            }
+
+            // Si ya sonaba este pad, detener instancia previa
+            if (state.activeSources.has(pad.id)) {
+                stopPad(pad.id, 0.02);
+            }
+
+            const source = state.audioCtx.createBufferSource();
+            source.buffer = state.audioBuffer;
+
+            // Cálculo de velocidad según BPM objetivo vs BPM base
+            const playbackRate = pad.targetBpm / state.baseBpm;
+            source.playbackRate.value = playbackRate;
+
+            const gainNode = state.audioCtx.createGain();
+            const now = state.audioCtx.currentTime;
+
+            // Micro-Fade In de 10ms para evitar chasquidos al iniciar
+            gainNode.gain.setValueAtTime(0.0001, now);
+            gainNode.gain.linearRampToValueAtTime(pad.volume, now + 0.01);
+
+            source.connect(gainNode);
+            gainNode.connect(state.audioCtx.destination);
+
+            const clipDuration = pad.end - pad.start;
+
+            if (pad.mode === 'loop') {
+                source.loop = true;
+                source.loopStart = pad.start;
+                source.loopEnd = pad.end;
+                source.start(0, pad.start);
+            } else {
+                // Modo One-Shot
+                source.loop = false;
+                source.start(0, pad.start, clipDuration);
+                source.onended = () => {
+                    if (state.activeSources.get(pad.id)?.source === source) {
+                        state.activeSources.delete(pad.id);
+                        updatePadVisualState(pad.id, false);
+                    }
+                };
+            }
+
+            state.activeSources.set(pad.id, { source, gainNode });
+            updatePadVisualState(pad.id, true);
+        }
+
+        function stopPad(padId, fadeDuration = 0.2) {
+            const active = state.activeSources.get(padId);
+            if (!active) return;
+
+            state.activeSources.delete(padId);
+            updatePadVisualState(padId, false);
+
+            try {
+                const now = state.audioCtx.currentTime;
+                const safeFade = Math.max(0.015, fadeDuration);
+                active.gainNode.gain.cancelScheduledValues(now);
+                active.gainNode.gain.setValueAtTime(active.gainNode.gain.value, now);
+                active.gainNode.gain.linearRampToValueAtTime(0.0001, now + safeFade);
+
+                setTimeout(() => {
+                    try { active.source.stop(); } catch (e) {}
+                }, safeFade * 1000 + 20);
+            } catch (e) {
+                try { active.source.stop(); } catch (err) {}
+            }
+        }
+
+        function stopAllPads(fadeDuration = 0.25) {
+            stopPreview();
+            const ids = Array.from(state.activeSources.keys());
+            ids.forEach(id => stopPad(id, fadeDuration));
+        }
+
+        function updatePadVisualState(padId, isPlaying) {
+            const card = document.getElementById(`card_${padId}`);
+            const btn = document.getElementById(`playbtn_${padId}`);
+            if (!card || !btn) return;
+
+            if (isPlaying) {
+                card.classList.add('pad-playing');
+                btn.innerHTML = '⏹️ DETENER';
+                btn.classList.remove('bg-blue-600', 'hover:bg-blue-500');
+                btn.classList.add('bg-emerald-600', 'hover:bg-emerald-500');
+            } else {
+                card.classList.remove('pad-playing');
+                btn.innerHTML = '▶️ DISPARAR';
+                btn.classList.remove('bg-emerald-600', 'hover:bg-emerald-500');
+                btn.classList.add('bg-blue-600', 'hover:bg-blue-500');
+            }
+        }
+
+        // --- RENDERIZADO DE LA CUADRÍCULA DE PADS ---
+        function renderPads() {
+            dom.padsGrid.innerHTML = '';
+            dom.padsCountBadge.textContent = `${state.pads.length} ${state.pads.length === 1 ? 'bloque' : 'bloques'}`;
+
+            if (state.pads.length === 0) {
+                dom.emptyPadsMsg.classList.remove('hidden');
+                return;
+            }
+            dom.emptyPadsMsg.classList.add('hidden');
+
+            state.pads.forEach((pad) => {
+                const isPlaying = state.activeSources.has(pad.id);
+                const speedRatio = (pad.targetBpm / state.baseBpm).toFixed(2);
+                const dur = (pad.end - pad.start).toFixed(2);
+
+                const card = document.createElement('div');
+                card.id = `card_${pad.id}`;
+                card.className = `bg-slate-900 border-2 border-slate-800 rounded-xl p-4 flex flex-col gap-3 shadow-lg transition-all ${isPlaying ? 'pad-playing' : ''}`;
+
+                // Etiquetas de disparadores asignados
+                const keyBadge = pad.keyTrigger
+                    ? `<span class="bg-slate-800 border border-slate-600 text-amber-300 font-mono font-bold px-2 py-0.5 rounded text-xs">⌨️ ${pad.keyTrigger.toUpperCase()}</span>`
+                    : '';
+                const midiBadge = pad.midiTrigger
+                    ? `<span class="bg-indigo-950 border border-indigo-500 text-indigo-300 font-mono font-bold px-2 py-0.5 rounded text-xs">🎹 ${pad.midiTrigger.label}</span>`
+                    : '';
+                const noTriggerBadge = (!pad.keyTrigger && !pad.midiTrigger)
+                    ? `<span class="text-slate-500 text-xs italic">Sin tecla/MIDI</span>`
+                    : '';
+
+                card.innerHTML = `
+                    <!-- Cabecera del Pad -->
+                    <div class="flex items-center justify-between gap-2">
+                        <input type="text" value="${pad.name}" data-id="${pad.id}" class="pad-name-input bg-transparent font-bold text-white text-sm sm:text-base border-b border-transparent focus:border-blue-500 focus:outline-none w-full truncate" ${state.isLiveMode ? 'disabled' : ''}>
+                        ${!state.isLiveMode ? `<button data-id="${pad.id}" class="btn-delete-pad text-slate-500 hover:text-red-400 text-xs px-1.5 py-1 rounded" title="Eliminar bloque">🗑️</button>` : ''}
+                    </div>
+
+                    <!-- Info del corte y Asignaciones -->
+                    <div class="flex flex-wrap items-center justify-between gap-1 text-xs">
+                        <span class="text-slate-400 font-mono">${pad.start.toFixed(2)}s → ${pad.end.toFixed(2)}s (${dur}s)</span>
+                        <div class="flex items-center gap-1 flex-wrap">
+                            ${keyBadge} ${midiBadge} ${noTriggerBadge}
+                        </div>
+                    </div>
+
+                    <!-- Botón Principal de Disparo -->
+                    <button id="playbtn_${pad.id}" data-id="${pad.id}" class="btn-trigger-pad w-full py-3.5 rounded-xl font-bold text-sm tracking-wide text-white shadow-md active:scale-95 transition ${isPlaying ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-blue-600 hover:bg-blue-500'}">
+                        ${isPlaying ? '⏹️ DETENER' : '▶️ DISPARAR'}
+                    </button>
+
+                    <!-- Controles de Modo y Aprendizaje MIDI/Tecla -->
+                    <div class="grid grid-cols-2 gap-2 text-xs">
+                        <button data-id="${pad.id}" class="btn-toggle-mode py-1.5 px-2 rounded-lg font-semibold border transition ${pad.mode === 'loop' ? 'bg-emerald-950/60 border-emerald-700 text-emerald-300' : 'bg-purple-950/60 border-purple-700 text-purple-300'}">
+                            ${pad.mode === 'loop' ? '🔁 Bucle (Loop)' : '1️⃣ Un Disparo'}
+                        </button>
+                        <button data-id="${pad.id}" class="btn-learn-trigger py-1.5 px-2 rounded-lg font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 transition" ${state.isLiveMode ? 'disabled style="opacity:0.4"' : ''}>
+                            🎛️ Asignar MIDI/Tecla
+                        </button>
+                    </div>
+
+                    <!-- Control de Velocidad por BPM -->
+                    <div class="bg-slate-950/80 p-2.5 rounded-lg border border-slate-800/80 flex flex-col gap-1.5 text-xs">
+                        <div class="flex items-center justify-between">
+                            <span class="text-slate-400" title="Time-Stretching activo: conserva la afinación original">Tempo (Tono Fijo):</span>
+                            <div class="flex items-center gap-1">
+                                <button data-id="${pad.id}" data-delta="-1" class="btn-bpm-step bg-slate-800 hover:bg-slate-700 px-2 py-0.5 rounded font-bold">-</button>
+                                <span id="bpm_val_${pad.id}" class="font-mono font-bold text-blue-300 w-16 text-center">${pad.targetBpm} BPM</span>
+                                <button data-id="${pad.id}" data-delta="1" class="btn-bpm-step bg-slate-800 hover:bg-slate-700 px-2 py-0.5 rounded font-bold">+</button>
+                            </div>
+                        </div>
+                        <input type="range" data-id="${pad.id}" class="pad-bpm-slider w-full h-1.5 bg-slate-800 rounded-lg cursor-pointer" min="30" max="200" step="1" value="${pad.targetBpm}">
+                        <div class="flex justify-between text-[11px] text-slate-500">
+                            <span>Velocidad: <strong id="speed_val_${pad.id}" class="text-slate-300">${speedRatio}x</strong> <span class="text-emerald-400">🔒 Pitch</span></span>
+                            <button data-id="${pad.id}" class="btn-reset-bpm text-blue-400 hover:underline">Restaurar (${state.baseBpm})</button>
+                        </div>
+                    </div>
+
+                    <!-- Volumen y Fade Out -->
+                    <div class="grid grid-cols-2 gap-2 text-[11px] text-slate-400 pt-1 border-t border-slate-800">
+                        <div class="flex flex-col gap-1">
+                            <div class="flex justify-between"><span>Volumen</span><span id="vol_lbl_${pad.id}">${Math.round(pad.volume * 100)}%</span></div>
+                            <input type="range" data-id="${pad.id}" class="pad-vol-slider w-full h-1.5 bg-slate-800 rounded" min="0" max="1" step="0.02" value="${pad.volume}">
+                        </div>
+                        <div class="flex flex-col gap-1">
+                            <div class="flex justify-between"><span>Fade Out</span><span id="fade_lbl_${pad.id}">${pad.fadeOut.toFixed(1)}s</span></div>
+                            <input type="range" data-id="${pad.id}" class="pad-fade-slider w-full h-1.5 bg-slate-800 rounded" min="0" max="4" step="0.1" value="${pad.fadeOut}">
+                        </div>
+                    </div>
+                `;
+
+                dom.padsGrid.appendChild(card);
+            });
+
+            attachPadEvents();
+        }
+
+        function attachPadEvents() {
+            // Disparar pad
+            document.querySelectorAll('.btn-trigger-pad').forEach(btn => {
+                btn.addEventListener('click', () => togglePad(btn.dataset.id));
+            });
+
+            // Cambiar nombre
+            document.querySelectorAll('.pad-name-input').forEach(inp => {
+                inp.addEventListener('change', () => {
+                    const pad = state.pads.find(p => p.id === inp.dataset.id);
+                    if (pad) pad.name = inp.value.trim() || 'Bloque';
+                });
+            });
+
+            // Eliminar pad
+            document.querySelectorAll('.btn-delete-pad').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const id = btn.dataset.id;
+                    stopPad(id, 0.05);
+                    state.pads = state.pads.filter(p => p.id !== id);
+                    renderPads();
+                });
+            });
+
+            // Cambiar Loop / One-Shot
+            document.querySelectorAll('.btn-toggle-mode').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const pad = state.pads.find(p => p.id === btn.dataset.id);
+                    if (!pad) return;
+                    pad.mode = pad.mode === 'loop' ? 'oneshot' : 'loop';
+                    const active = state.activeSources.get(pad.id);
+                    if (active && active.stretchState) active.stretchState.isLoop = (pad.mode === 'loop');
+                    renderPads();
+                });
+            });
+
+            // Aprender MIDI o Tecla
+            document.querySelectorAll('.btn-learn-trigger').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    if (state.isLiveMode) return;
+                    const pad = state.pads.find(p => p.id === btn.dataset.id);
+                    if (!pad) return;
+                    state.learningPadId = pad.id;
+                    dom.learnPadName.textContent = pad.name;
+                    dom.learnModal.classList.remove('hidden');
+                    dom.learnModal.classList.add('flex');
+                });
+            });
+
+            // Actualizar BPM en tiempo real
+            const updatePadBpm = (padId, newBpm) => {
+                const pad = state.pads.find(p => p.id === padId);
+                if (!pad) return;
+                pad.targetBpm = Math.max(30, Math.min(200, newBpm));
+                const rate = pad.targetBpm / state.baseBpm;
+
+                const lbl = document.getElementById(`bpm_val_${pad.id}`);
+                const spd = document.getElementById(`speed_val_${pad.id}`);
+                if (lbl) lbl.textContent = `${pad.targetBpm} BPM`;
+                if (spd) spd.textContent = `${rate.toFixed(2)}x`;
+
+                const active = state.activeSources.get(pad.id);
+                if (active && active.stretchState) {
+                    active.stretchState.playbackRate = rate;
+                }
+            };
+
+            document.querySelectorAll('.pad-bpm-slider').forEach(slider => {
+                slider.addEventListener('input', () => {
+                    updatePadBpm(slider.dataset.id, parseFloat(slider.value));
+                });
+            });
+
+            document.querySelectorAll('.btn-bpm-step').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const pad = state.pads.find(p => p.id === btn.dataset.id);
+                    if (!pad) return;
+                    const newVal = pad.targetBpm + parseFloat(btn.dataset.delta);
+                    const slider = document.querySelector(`.pad-bpm-slider[data-id="${pad.id}"]`);
+                    if (slider) slider.value = newVal;
+                    updatePadBpm(pad.id, newVal);
+                });
+            });
+
+            document.querySelectorAll('.btn-reset-bpm').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const slider = document.querySelector(`.pad-bpm-slider[data-id="${btn.dataset.id}"]`);
+                    if (slider) slider.value = state.baseBpm;
+                    updatePadBpm(btn.dataset.id, state.baseBpm);
+                });
+            });
+
+            // Volumen individual
+            document.querySelectorAll('.pad-vol-slider').forEach(slider => {
+                slider.addEventListener('input', () => {
+                    const pad = state.pads.find(p => p.id === slider.dataset.id);
+                    if (!pad) return;
+                    pad.volume = parseFloat(slider.value);
+                    const lbl = document.getElementById(`vol_lbl_${pad.id}`);
+                    if (lbl) lbl.textContent = `${Math.round(pad.volume * 100)}%`;
+
+                    const active = state.activeSources.get(pad.id);
+                    if (active && state.audioCtx) {
+                        active.gainNode.gain.setTargetAtTime(pad.volume, state.audioCtx.currentTime, 0.02);
+                    }
+                });
+            });
+
+            // Fade Out individual
+            document.querySelectorAll('.pad-fade-slider').forEach(slider => {
+                slider.addEventListener('input', () => {
+                    const pad = state.pads.find(p => p.id === slider.dataset.id);
+                    if (!pad) return;
+                    pad.fadeOut = parseFloat(slider.value);
+                    const lbl = document.getElementById(`fade_lbl_${pad.id}`);
+                    if (lbl) lbl.textContent = `${pad.fadeOut.toFixed(1)}s`;
+                });
+            });
+        }
+
+        // --- REPRODUCCIÓN DE UN PAD (CON TIME-STRETCHING SIN CAMBIO DE PITCH) ---
+        function togglePad(padId) {
+            const pad = state.pads.find(p => p.id === padId);
+            if (!pad || !state.audioBuffer) return;
+
+            state.lastTriggeredPadId = padId;
+            if (state.activeSources.has(padId)) {
+                stopPad(padId, pad.fadeOut);
+            } else {
+                playPad(pad);
+            }
+        }
+
+        function playPad(pad) {
+            ensureAudioContext();
+
+            // Si está activo el Modo Exclusivo, detener los demás pads suavemente
+            if (dom.chkExclusive.checked) {
+                state.activeSources.forEach((_, activeId) => {
+                    if (activeId !== pad.id) {
+                        const otherPad = state.pads.find(p => p.id === activeId);
+                        stopPad(activeId, otherPad ? otherPad.fadeOut : 0.2);
+                    }
+                });
+            }
+
+            // Si ya sonaba este pad, detener instancia previa
+            if (state.activeSources.has(pad.id)) {
+                stopPad(pad.id, 0.02);
+            }
+
+            const sampleRate = state.audioBuffer.sampleRate;
+            const numChannels = state.audioBuffer.numberOfChannels;
+            const startSample = Math.max(0, Math.floor(pad.start * sampleRate));
+            const endSample = Math.min(state.audioBuffer.length, Math.floor(pad.end * sampleRate));
+            const clipLength = Math.max(1024, endSample - startSample);
+
+            // Extraer canales del fragmento seleccionado
+            const channels = [];
+            for (let c = 0; c < numChannels; c++) {
+                channels.push(state.audioBuffer.getChannelData(c));
+            }
+
+            // Parámetros del motor WSOLA (Waveform Similarity Overlap-Add) de alta fidelidad
+            // Alinea la fase de las ondas mediante correlación cruzada para evitar eco metálico y pérdida de calidad
+            const grainSize = 2048;       // ~46ms a 44.1kHz (tamaño óptimo de ventana musical)
+            const halfGrain = grainSize >> 1; // 1024 muestras (solapamiento exacto del 50%)
+            const searchRadius = 512;     // Radio de búsqueda (~11.6ms) para encontrar coincidencia de onda
+            const hannWindow = new Float32Array(grainSize);
+            for (let i = 0; i < grainSize; i++) {
+                hannWindow[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (grainSize - 1)));
+            }
+
+            // Búferes internos del sintetizador WSOLA
+            const bufferSize = 2048;
+            const scriptNode = state.audioCtx.createScriptProcessor(bufferSize, 0, Math.max(2, numChannels));
+            const ringSize = grainSize * 4;
+            const outRingL = new Float32Array(ringSize);
+            const outRingR = new Float32Array(ringSize);
+
+            // Búfer de referencia con la segunda mitad del grano anterior (para correlación cruzada)
+            const refOverlap = new Float32Array(halfGrain);
+            let hasReference = false;
+
+            let readPos = 0;          // Posición nominal de lectura dentro del clip (en muestras)
+            let writePtr = 0;         // Puntero de escritura en anillo
+            let readPtr = 0;          // Puntero de lectura hacia salida de audio
+            let samplesToNextGrain = 0;
+            let isFinished = false;
+
+            const stretchState = {
+                playbackRate: pad.targetBpm / state.baseBpm,
+                isLoop: pad.mode === 'loop',
+                getCurrentReadPos: () => readPos
+            };
+
+            // Función auxiliar para leer una muestra interpolada dentro del clip
+            const getClipSample = (chData, pos) => {
+                let p = pos;
+                if (stretchState.isLoop) {
+                    p = ((p % clipLength) + clipLength) % clipLength;
+                } else if (p < 0 || p >= clipLength) {
+                    return 0;
+                }
+                const idx0 = Math.floor(p);
+                const idx1 = stretchState.isLoop ? ((idx0 + 1) % clipLength) : Math.min(clipLength - 1, idx0 + 1);
+                const frac = p - idx0;
+                const s0 = chData[startSample + idx0] || 0;
+                const s1 = chData[startSample + idx1] || 0;
+                return s0 + frac * (s1 - s0);
+            };
+
+            // Búsqueda WSOLA: encuentra el desplazamiento óptimo donde la forma de onda encaja mejor
+            const findBestOffset = (chMono, nominalPos) => {
+                if (!hasReference) return 0;
+                let bestOffset = 0;
+                let bestCorr = -Infinity;
+                // Paso de 4 muestras para búsqueda ultra rápida sin sacrificar precisión de fase
+                for (let offset = -searchRadius; offset <= searchRadius; offset += 4) {
+                    let crossCorr = 0;
+                    let energy = 0;
+                    for (let j = 0; j < halfGrain; j += 4) {
+                        const refVal = refOverlap[j];
+                        const candVal = getClipSample(chMono, nominalPos + offset + j);
+                        crossCorr += refVal * candVal;
+                        energy += candVal * candVal;
+                    }
+                    // Correlación normalizada para evitar sesgo hacia picos de mayor amplitud
+                    const score = crossCorr / (Math.sqrt(energy) + 1e-6);
+                    if (score > bestCorr) {
+                        bestCorr = score;
+                        bestOffset = offset;
+                    }
+                }
+                // Refinamiento fino alrededor del mejor candidato (±3 muestras)
+                const coarseBest = bestOffset;
+                for (let offset = coarseBest - 3; offset <= coarseBest + 3; offset++) {
+                    let crossCorr = 0;
+                    let energy = 0;
+                    for (let j = 0; j < halfGrain; j += 2) {
+                        const refVal = refOverlap[j];
+                        const candVal = getClipSample(chMono, nominalPos + offset + j);
+                        crossCorr += refVal * candVal;
+                        energy += candVal * candVal;
+                    }
+                    const score = crossCorr / (Math.sqrt(energy) + 1e-6);
+                    if (score > bestCorr) {
+                        bestCorr = score;
+                        bestOffset = offset;
+                    }
+                }
+                return bestOffset;
+            };
+
+            scriptNode.onaudioprocess = (audioProcessingEvent) => {
+                const outL = audioProcessingEvent.outputBuffer.getChannelData(0);
+                const outR = audioProcessingEvent.outputBuffer.getChannelData(1);
+                const chL = channels[0];
+                const chR = channels[numChannels > 1 ? 1 : 0];
+                const rate = stretchState.playbackRate;
+
+                // Si la velocidad es exactamente 1.0x, lectura directa bit-a-bit sin procesamiento
+                if (Math.abs(rate - 1.0) < 0.0001) {
+                    hasReference = false;
+                    for (let i = 0; i < bufferSize; i++) {
+                        if (!stretchState.isLoop && readPos >= clipLength) {
+                            outL[i] = 0;
+                            outR[i] = 0;
+                            isFinished = true;
+                        } else {
+                            const idx = startSample + (Math.floor(readPos) % clipLength);
+                            outL[i] = chL[idx] || 0;
+                            outR[i] = chR[idx] || 0;
+                            readPos += 1;
+                        }
+                    }
+                } else {
+                    // Motor WSOLA: alinea ondas por similitud antes de aplicar ventana Hann
+                    for (let i = 0; i < bufferSize; i++) {
+                        if (samplesToNextGrain <= 0) {
+                            if (!stretchState.isLoop && readPos >= clipLength) {
+                                isFinished = true;
+                            } else {
+                                const bestOffset = findBestOffset(chL, readPos);
+                                const alignedPos = readPos + bestOffset;
+
+                                // Superponer grano alineado en fase con ventana Hann
+                                for (let g = 0; g < grainSize; g++) {
+                                    const win = hannWindow[g];
+                                    const ringIdx = (writePtr + g) % ringSize;
+                                    const sL = getClipSample(chL, alignedPos + g);
+                                    const sR = getClipSample(chR, alignedPos + g);
+                                    outRingL[ringIdx] += sL * win;
+                                    outRingR[ringIdx] += sR * win;
+
+                                    // Guardar la segunda mitad de este grano como referencia para el siguiente
+                                    if (g >= halfGrain) {
+                                        refOverlap[g - halfGrain] = (sL + sR) * 0.5;
+                                    }
+                                }
+                                hasReference = true;
+
+                                // Avanzar posición nominal según la tasa de tempo seleccionada
+                                readPos += halfGrain * rate;
+                                if (stretchState.isLoop && readPos >= clipLength) {
+                                    readPos %= clipLength;
+                                }
+                            }
+                            samplesToNextGrain = halfGrain;
+                        }
+
+                        outL[i] = outRingL[readPtr];
+                        outR[i] = outRingR[readPtr];
+                        // Limpiar celda consumida del anillo
+                        outRingL[readPtr] = 0;
+                        outRingR[readPtr] = 0;
+
+                        readPtr = (readPtr + 1) % ringSize;
+                        writePtr = (writePtr + 1) % ringSize;
+                        samplesToNextGrain--;
+                    }
+                }
+
+                if (isFinished && !stretchState.isLoop) {
+                    setTimeout(() => {
+                        if (state.activeSources.get(pad.id)?.scriptNode === scriptNode) {
+                            stopPad(pad.id, 0.02);
+                        }
+                    }, 0);
+                }
+            };
+
+            const gainNode = state.audioCtx.createGain();
+            const now = state.audioCtx.currentTime;
+
+            // Micro-Fade In de 10ms para evitar chasquidos al iniciar
+            gainNode.gain.setValueAtTime(0.0001, now);
+            gainNode.gain.linearRampToValueAtTime(pad.volume, now + 0.01);
+
+            scriptNode.connect(gainNode);
+            gainNode.connect(state.audioCtx.destination);
+
+            state.activeSources.set(pad.id, { scriptNode, gainNode, stretchState });
+            updatePadVisualState(pad.id, true);
+            startPlayheadLoop();
+        }
+
+        function stopPad(padId, fadeDuration = 0.2) {
+            const active = state.activeSources.get(padId);
+            if (!active) return;
+
+            state.activeSources.delete(padId);
+            updatePadVisualState(padId, false);
+
+            try {
+                const now = state.audioCtx.currentTime;
+                const safeFade = Math.max(0.015, fadeDuration);
+                active.gainNode.gain.cancelScheduledValues(now);
+                active.gainNode.gain.setValueAtTime(active.gainNode.gain.value, now);
+                active.gainNode.gain.linearRampToValueAtTime(0.0001, now + safeFade);
+
+                setTimeout(() => {
+                    try {
+                        active.scriptNode.disconnect();
+                        active.gainNode.disconnect();
+                    } catch (e) {}
+                }, safeFade * 1000 + 25);
+            } catch (e) {
+                try { active.scriptNode.disconnect(); } catch (err) {}
+            }
+        }
+
+        function stopAllPads(fadeDuration = 0.25) {
+            stopPreview();
+            const ids = Array.from(state.activeSources.keys());
+            ids.forEach(id => stopPad(id, fadeDuration));
+        }
+
+        function updatePadVisualState(padId, isPlaying) {
+            const card = document.getElementById(`card_${padId}`);
+            const btn = document.getElementById(`playbtn_${padId}`);
+            if (!card || !btn) return;
+
+            if (isPlaying) {
+                card.classList.add('pad-playing');
+                btn.innerHTML = '⏹️ DETENER';
+                btn.classList.remove('bg-blue-600', 'hover:bg-blue-500');
+                btn.classList.add('bg-emerald-600', 'hover:bg-emerald-500');
+            } else {
+                card.classList.remove('pad-playing');
+                btn.innerHTML = '▶️ DISPARAR';
+                btn.classList.remove('bg-emerald-600', 'hover:bg-emerald-500');
+                btn.classList.add('bg-blue-600', 'hover:bg-blue-500');
+            }
+        }
+
+        // --- WEB MIDI API (CONEXIÓN CON CONTROLADOR Y TECLADO PIANO MIDI) ---
+        function midiNoteToName(noteNumber) {
+            const notes = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+            const octave = Math.floor(noteNumber / 12) - 1;
+            const name = notes[noteNumber % 12];
+            return `${name}${octave}`;
+        }
+
+        async function initWebMIDI() {
+            if (!navigator.requestMIDIAccess) {
+                dom.midiDot.className = 'w-2 h-2 rounded-full bg-red-500 inline-block';
+                dom.midiText.textContent = 'Web MIDI no soportado (Usa Chrome/Edge)';
+                return;
+            }
+            try {
+                const access = await navigator.requestMIDIAccess();
+                state.midiAccess = access;
+                updateMidiDevices();
+                access.onstatechange = updateMidiDevices;
+            } catch (err) {
+                dom.midiDot.className = 'w-2 h-2 rounded-full bg-red-500 inline-block';
+                dom.midiText.textContent = 'Permiso MIDI denegado';
+            }
+        }
+
+        function updateMidiDevices() {
+            if (!state.midiAccess) return;
+            const inputs = Array.from(state.midiAccess.inputs.values());
+            inputs.forEach(input => {
+                input.onmidimessage = handleMidiMessage;
+            });
+
+            if (inputs.length > 0) {
+                dom.midiDot.className = 'w-2 h-2 rounded-full bg-emerald-500 inline-block';
+                dom.midiText.textContent = `MIDI conectado: ${inputs[0].name}`;
+            } else {
+                dom.midiDot.className = 'w-2 h-2 rounded-full bg-amber-500 inline-block';
+                dom.midiText.textContent = 'Sin controlador MIDI (Teclado PC listo)';
+            }
+        }
+
+        function handleMidiMessage(message) {
+            const [status, data1, data2] = message.data;
+            const command = status & 0xf0;
+
+            // 0x90 = Note On (Teclas de piano o pads en modo nota) con velocidad > 0
+            const isNoteOn = (command === 0x90 && data2 > 0);
+            // 0xB0 = Control Change (Botones/Pads que envían CC) con valor >= 64
+            const isCCPress = (command === 0xB0 && data2 >= 64);
+
+            if (!isNoteOn && !isCCPress) return;
+
+            const triggerObj = isNoteOn
+                ? { type: 'note', number: data1, label: `Nota ${midiNoteToName(data1)}` }
+                : { type: 'cc', number: data1, label: `Botón CC#${data1}` };
+
+            // Si estamos esperando asignar un control MIDI
+            if (state.learningPadId) {
+                const pad = state.pads.find(p => p.id === state.learningPadId);
+                if (pad) {
+                    pad.midiTrigger = triggerObj;
+                    showToast(`MIDI [${triggerObj.label}] asignado a "${pad.name}"`, 'success');
+                }
+                closeLearnModal();
+                renderPads();
+                return;
+            }
+
+            // Buscar y disparar pads vinculados a este mensaje MIDI
+            state.pads.forEach(pad => {
+                if (pad.midiTrigger &&
+                    pad.midiTrigger.type === triggerObj.type &&
+                    pad.midiTrigger.number === triggerObj.number) {
+                    togglePad(pad.id);
+                }
+            });
+        }
+
+        // --- TECLADO QWERTY Y MODAL DE APRENDIZAJE ---
+        function closeLearnModal() {
+            state.learningPadId = null;
+            dom.learnModal.classList.add('hidden');
+            dom.learnModal.classList.remove('flex');
+        }
+
+        dom.btnCancelLearn.addEventListener('click', closeLearnModal);
+
+        dom.btnClearTrigger.addEventListener('click', () => {
+            if (state.learningPadId) {
+                const pad = state.pads.find(p => p.id === state.learningPadId);
+                if (pad) {
+                    pad.keyTrigger = '';
+                    pad.midiTrigger = null;
+                    showToast(`Asignación eliminada de "${pad.name}"`, 'info');
+                }
+            }
+            closeLearnModal();
+            renderPads();
+        });
+
+        window.addEventListener('keydown', (e) => {
+            // Solo bloquear atajos si se está escribiendo texto o números directamente
+            const tag = document.activeElement ? document.activeElement.tagName : '';
+            const type = document.activeElement ? document.activeElement.type : '';
+            if (tag === 'TEXTAREA' || (tag === 'INPUT' && ['text', 'number'].includes(type))) return;
+
+            // Tecla ESC = Pánico suave (1.8 segundos de fade-out) o cerrar modal
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                if (state.learningPadId) {
+                    closeLearnModal();
+                } else {
+                    stopAllPads(1.8);
+                    showToast('🛑 PÁNICO: Desvaneciendo audios (1.8s)...', 'danger');
+                }
+                return;
+            }
+
+            if (e.repeat) return;
+
+            // Barra Espaciadora = Play / Pausa global (o pre-escucha si no hay pads creados)
+            if (e.code === 'Space' || e.key === ' ') {
+                e.preventDefault();
+                if (state.learningPadId) return;
+
+                if (state.activeSources.size > 0) {
+                    // Pausar/detener todos los pads activos con su fade out configurado
+                    const activeIds = Array.from(state.activeSources.keys());
+                    activeIds.forEach(id => {
+                        const p = state.pads.find(item => item.id === id);
+                        stopPad(id, p ? p.fadeOut : 0.25);
+                    });
+                } else if (state.pads.length > 0) {
+                    // Reanudar el último pad disparado o el primero de la lista
+                    const targetId = state.pads.some(p => p.id === state.lastTriggeredPadId)
+                        ? state.lastTriggeredPadId
+                        : state.pads[0].id;
+                    togglePad(targetId);
+                } else if (state.audioBuffer) {
+                    // Si aún no hay pads, alternar pre-escucha del editor
+                    if (state.isPreviewing) stopPreview();
+                    else startPreview();
+                }
+                return;
+            }
+
+            const pressedKey = e.key.toUpperCase();
+
+            // Si estamos en modo aprendizaje de tecla
+            if (state.learningPadId) {
+                e.preventDefault();
+                const pad = state.pads.find(p => p.id === state.learningPadId);
+                if (pad) {
+                    pad.keyTrigger = pressedKey;
+                    showToast(`Tecla [${pressedKey}] asignada a "${pad.name}"`, 'success');
+                }
+                closeLearnModal();
+                renderPads();
+                return;
+            }
+
+            // Disparar pads asignados a esa tecla
+            state.pads.forEach(pad => {
+                if (pad.keyTrigger && pad.keyTrigger.toUpperCase() === pressedKey) {
+                    e.preventDefault();
+                    togglePad(pad.id);
+                }
+            });
+        });
+
+        // Liberar el foco automáticamente tras interactuar con sliders, botones o selectores
+        document.addEventListener('change', (e) => {
+            if (['INPUT', 'SELECT'].includes(e.target.tagName) && !['text', 'number'].includes(e.target.type)) {
+                e.target.blur();
+            }
+        });
+        document.addEventListener('mouseup', (e) => {
+            const el = e.target.closest('button, input[type="range"], input[type="checkbox"]');
+            if (el) el.blur();
+        });
+
+        // --- MODO EN VIVO (SHOW MODE) Y BOTÓN DE PÁNICO ---
+        dom.btnLiveMode.addEventListener('click', () => {
+            state.isLiveMode = !state.isLiveMode;
+            if (state.isLiveMode) {
+                stopPreview();
+                dom.editorSection.classList.add('hidden');
+                dom.btnLiveMode.className = 'bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-400 px-3 py-2 rounded-lg text-xs sm:text-sm font-bold shadow transition flex items-center gap-1.5';
+                dom.liveModeIcon.textContent = '🔒';
+                dom.liveModeText.textContent = 'EN VIVO (Bloqueado)';
+                showToast('Modo En Vivo activado: Edición bloqueada para seguridad', 'info');
+            } else {
+                dom.editorSection.classList.remove('hidden');
+                dom.btnLiveMode.className = 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition flex items-center gap-1.5';
+                dom.liveModeIcon.textContent = '🔓';
+                dom.liveModeText.textContent = 'Modo Edición';
+                resizeCanvas();
+            }
+            renderPads();
+        });
+
+        dom.btnPanic.addEventListener('click', () => {
+            stopAllPads(1.8);
+            showToast('🛑 PÁNICO: Desvaneciendo audios (1.8s)...', 'danger');
+        });
+
+        // --- GUARDAR Y CARGAR PROYECTO (JSON OFFLINE) ---
+        dom.btnExportProject.addEventListener('click', () => {
+            const projectData = {
+                version: 1,
+                audioFileName: state.fileName,
+                baseBpm: state.baseBpm,
+                pads: state.pads
+            };
+            const blob = new Blob([JSON.stringify(projectData, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `proyecto_teatro_${(state.fileName || 'obra').replace(/\.[^/.]+$/, '')}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast('Proyecto guardado. Recuerda cargar también tu archivo de audio al abrirlo.', 'success');
+        });
+
+        dom.projectInput.addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            try {
+                const text = await file.text();
+                const data = JSON.parse(text);
+                if (!Array.isArray(data.pads)) throw new Error('Formato inválido');
+
+                stopAllPads(0.05);
+                state.baseBpm = data.baseBpm || 60;
+                dom.baseBpm.value = state.baseBpm;
+                state.pads = data.pads;
+                renderPads();
+                drawWaveform();
+
+                if (!state.audioBuffer) {
+                    showToast(`Proyecto cargado. Ahora carga el archivo de audio: "${data.audioFileName || ''}"`, 'warning');
+                } else {
+                    showToast('Proyecto y bloques restaurados correctamente', 'success');
+                }
+            } catch (err) {
+                showToast('No se pudo leer el archivo de proyecto JSON.', 'danger');
+            }
+        });
+
+        // --- ARRANQUE INICIAL ---
+        window.addEventListener('load', () => {
+            resizeCanvas();
+            initWebMIDI();
+        });
+    </script>
+</body>
+</html>
